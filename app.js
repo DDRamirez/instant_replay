@@ -17,7 +17,7 @@
  */
 
 // ---------------------------------------------------------------- config
-const APP_VERSION = '2026-12-10b';                     // shown on Home and in the connection check
+const APP_VERSION = '2026-12-10c';                     // shown on Home and in the connection check
 const ID_PREFIX = 'serve-replay-v1-';                  // namespace on the PeerJS server
 const CODE_CHARS = 'ACDEFGHJKMNPQRTUVWXY34679';        // no look-alikes (0/O, 1/I, 5/S…)
 const CODE_LEN = 5;
@@ -216,11 +216,29 @@ class DirectConn {
     // Negotiated channel: both sides create it with the same id, no extra handshake.
     this.dataChannel = this.pc.createDataChannel('video', { negotiated: true, id: 0, ordered: true });
     this.dataChannel.binaryType = 'arraybuffer';
-    this.dataChannel.onopen = () => { this.open = true; this.emit('open'); };
+    this.dataChannel.onopen = () => { this.open = true; clearInterval(this.snapT); this.emit('open'); };
     this.dataChannel.onclose = () => this.finish();
     this.pc.onconnectionstatechange = () => {
       if (['failed', 'closed'].includes(this.pc.connectionState)) this.finish();
     };
+    // Keep the most informative stats snapshot: Chrome drops failed paths from stats later.
+    this.history = ['new'];
+    this.pc.oniceconnectionstatechange = () => {
+      this.history.push(this.pc.iceConnectionState);
+      this.snapshot();
+    };
+    this.snapT = setInterval(() => this.snapshot(), 3000);
+  }
+  async snapshot() {
+    if (this.closed) return;
+    const text = await iceSummary(this.pc, this.history);
+    const paths = (text.match(/ → /g) || []).length;
+    if (paths >= (this.bestPaths || 0)) { this.bestPaths = paths; this.bestSummary = text; }
+  }
+  /** Details for a failure message, taken before close() wipes the stats. */
+  async report() {
+    await this.snapshot();
+    return this.bestSummary || iceSummary(this.pc, this.history);
   }
   on(ev, fn) { (this.handlers[ev] ||= []).push(fn); }
   emit(ev) { (this.handlers[ev] || []).forEach((fn) => fn()); }
@@ -231,6 +249,7 @@ class DirectConn {
     this.emit('close');
   }
   close() {
+    clearInterval(this.snapT);
     try { this.dataChannel.close(); this.pc.close(); } catch { /* ignore */ }
     this.finish();
   }
@@ -302,26 +321,45 @@ class QrScanner {
   stop() { this.stopped = true; }
 }
 
-/** One-line account of what ICE tried, for failure messages and the connection check. */
-async function iceSummary(pc) {
+/**
+ * Account of what ICE tried, for failure messages and the connection check:
+ * the state history, then each path with its checks in both directions, so a
+ * one-way block (this side's checks unanswered, the other side's arriving) shows.
+ */
+async function iceSummary(pc, history) {
   if (!pc) return 'no connection object';
-  const parts = [`ICE ${pc.iceConnectionState}`];
+  const head = `ICE ${history?.length ? history.join('→') : pc.iceConnectionState} · link ${pc.connectionState}`;
+  const lines = [head];
   try {
-    const loc = new Set();
-    const rem = new Set();
-    let pairs = 0;
-    let ok = 0;
-    (await pc.getStats()).forEach((s) => {
-      const desc = () => `${s.address || s.ip || '?'} ${s.candidateType || ''}`.trim();
-      if (s.type === 'local-candidate') loc.add(desc());
-      else if (s.type === 'remote-candidate') rem.add(desc());
-      else if (s.type === 'candidate-pair') { pairs++; if (s.state === 'succeeded') ok++; }
+    const stats = await pc.getStats();
+    const byId = new Map();
+    stats.forEach((st) => byId.set(st.id, st));
+    const cand = (id) => {
+      const c = byId.get(id);
+      return c ? `${c.address || c.ip || '?'}${c.candidateType && c.candidateType !== 'host' ? ' ' + c.candidateType : ''}` : '?';
+    };
+    const pairs = [];
+    let dtls = '';
+    stats.forEach((st) => {
+      if (st.type === 'transport' && st.dtlsState) dtls = st.dtlsState;
+      if (st.type !== 'candidate-pair') return;
+      pairs.push(`${cand(st.localCandidateId)} → ${cand(st.remoteCandidateId)}: ${st.state}, ` +
+        `sent ${st.requestsSent ?? 0} checks, ${st.responsesReceived ?? 0} answered; ` +
+        `got ${st.requestsReceived ?? 0} checks, ${st.responsesSent ?? 0} answered`);
     });
-    parts.push(`this device: ${[...loc].join(', ') || 'none'}`);
-    parts.push(`other device: ${[...rem].join(', ') || 'none'}`);
-    parts.push(`paths ${ok}/${pairs} worked`);
+    if (dtls) lines[0] += ` · DTLS ${dtls}`;
+    if (!pairs.length) {
+      const loc = [];
+      const rem = [];
+      stats.forEach((st) => {
+        if (st.type === 'local-candidate') loc.push(cand(st.id));
+        if (st.type === 'remote-candidate') rem.push(cand(st.id));
+      });
+      lines.push(`no paths · this device: ${loc.join(', ') || 'none'} · other: ${rem.join(', ') || 'none'}`);
+    }
+    lines.push(...pairs.slice(0, 8));
   } catch { /* stats unavailable */ }
-  return parts.join(' · ');
+  return lines.join('\n');
 }
 
 function setQrMsg(el, text, level = '') {
@@ -619,7 +657,7 @@ const Camera = {
     const fail = async (why) => {
       if (conn.open || conn.failed) return;
       conn.failed = true;
-      const detail = await iceSummary(conn.pc);
+      const detail = await conn.report();
       const current = this.conn === conn;
       conn.close();
       if (!current) return; // replaced by another pairing meanwhile
@@ -897,7 +935,7 @@ const Viewer = {
       if (this.conn !== conn || conn.open) return;
       const detail = await iceSummary(conn.peerConnection);
       if (this.conn !== conn || conn.open) return;
-      setStatus(this.statusEl, `Couldn't reach camera ${this.code}, retrying… (${detail})`, 'warn');
+      setStatus(this.statusEl, `Couldn't reach camera ${this.code}, retrying… (${detail.replace(/\n/g, ' | ')})`, 'warn');
       this.scheduleRedial(0);
     }, 12000);
     this.wire(conn, `Connected to ${this.code}`, () => {
@@ -996,7 +1034,7 @@ const Viewer = {
     setStatus(this.statusEl, 'Waiting for the phone to read the QR…');
     setTimeout(async () => {
       if (this.conn !== conn || conn.open) return;
-      const detail = await iceSummary(conn.pc);
+      const detail = await conn.report();
       if (this.conn !== conn || conn.open) return;
       conn.close();
       $('#viewQrCanvas').hidden = true;

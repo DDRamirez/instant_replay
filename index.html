@@ -23,6 +23,7 @@
       <a class="choice" href="#viewer"><span class="big">📺</span><b>Viewer</b><small>Tablet you watch</small></a>
       <a class="choice" href="#solo"><span class="big">🔁</span><b>Solo</b><small>One device: camera + delay</small></a>
     </div>
+    <p class="hint"><a href="#check">Connection check</a> · <span id="version"></span></p>
     <p class="hint">At the court: turn on the phone's hotspot, join it from the tablet, open Camera on the phone and Viewer on the tablet. If the code won't connect, use <b>QR pair</b>: it needs no internet.</p>
   </section>
 
@@ -52,6 +53,17 @@
       <button id="camQrCancel">Cancel</button>
     </div>
     <div id="dimmer" hidden><span>Still recording · tap to wake</span></div>
+  </section>
+
+  <!-- ============ CONNECTION CHECK ============ -->
+  <section id="check" class="screen">
+    <div class="checkbar">
+      <a href="#" class="back" aria-label="Home">‹</a>
+      <b>Connection check</b>
+      <button id="checkRun" class="accent">Run again</button>
+      <button id="checkCopy">Copy report</button>
+    </div>
+    <pre id="checkOut"></pre>
   </section>
 
   <!-- ============ VIEWER / SOLO ============ -->

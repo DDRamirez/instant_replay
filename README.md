@@ -59,6 +59,14 @@ QR pairing works once per session: if either app is closed or reloaded, pair aga
 
 ## Troubleshooting
 
+**Start with the connection check**: Home → **Connection check** (`#check`). Run it on both devices while they're on the same network, then tap **Copy report**. It shows:
+1. the local addresses each device offers,
+2. whether WebRTC works at all on the device (loopback),
+3. whether there's an internet path, and
+4. whether the pairing server answers.
+
+When pairing times out, the failure message also lists the addresses each side tried. The app version is shown on the Home screen.
+
 - **"Camera … not found"**: the phone isn't on the Camera screen, or the code is mistyped.
 - **Code pairing never connects**: use **QR pair** instead.
 - **QR pair: "Couldn't connect"**: make sure the tablet is joined to the phone's hotspot (or both are on the same Wi-Fi), then pair again.

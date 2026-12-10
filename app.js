@@ -17,6 +17,7 @@
  */
 
 // ---------------------------------------------------------------- config
+const APP_VERSION = '2026-12-10b';                     // shown on Home and in the connection check
 const ID_PREFIX = 'serve-replay-v1-';                  // namespace on the PeerJS server
 const CODE_CHARS = 'ACDEFGHJKMNPQRTUVWXY34679';        // no look-alikes (0/O, 1/I, 5/S…)
 const CODE_LEN = 5;
@@ -299,6 +300,28 @@ class QrScanner {
     }
   }
   stop() { this.stopped = true; }
+}
+
+/** One-line account of what ICE tried, for failure messages and the connection check. */
+async function iceSummary(pc) {
+  if (!pc) return 'no connection object';
+  const parts = [`ICE ${pc.iceConnectionState}`];
+  try {
+    const loc = new Set();
+    const rem = new Set();
+    let pairs = 0;
+    let ok = 0;
+    (await pc.getStats()).forEach((s) => {
+      const desc = () => `${s.address || s.ip || '?'} ${s.candidateType || ''}`.trim();
+      if (s.type === 'local-candidate') loc.add(desc());
+      else if (s.type === 'remote-candidate') rem.add(desc());
+      else if (s.type === 'candidate-pair') { pairs++; if (s.state === 'succeeded') ok++; }
+    });
+    parts.push(`this device: ${[...loc].join(', ') || 'none'}`);
+    parts.push(`other device: ${[...rem].join(', ') || 'none'}`);
+    parts.push(`paths ${ok}/${pairs} worked`);
+  } catch { /* stats unavailable */ }
+  return parts.join(' · ');
 }
 
 function setQrMsg(el, text, level = '') {
@@ -593,14 +616,15 @@ const Camera = {
     setQrMsg(msg, 'Connecting…');
     this.attach(conn);
     conn.on('open', () => { $('#camQrPanel').hidden = true; });
-    const fail = (why) => {
+    const fail = async (why) => {
       if (conn.open || conn.failed) return;
       conn.failed = true;
+      const detail = await iceSummary(conn.pc);
       const current = this.conn === conn;
       conn.close();
       if (!current) return; // replaced by another pairing meanwhile
       $('#camQrPanel').hidden = false;
-      setQrMsg(msg, `Couldn't connect (${why}). Are both devices on the same hotspot? Tap Cancel, then QR pair to try again.`, 'bad');
+      setQrMsg(msg, `Couldn't connect (${why}). Are both devices on the same hotspot? Tap Cancel, then QR pair to try again.\n\n${detail}`, 'bad');
     };
     conn.acceptAnswer(m).catch((e) => fail(e.message));
     setTimeout(() => fail('timed out'), QR_CONNECT_MS);
@@ -869,7 +893,13 @@ const Viewer = {
     this.connected = false;
     const conn = this.peer.connect(ID_PREFIX + this.code, { serialization: 'raw', reliable: true });
     setStatus(this.statusEl, `Connecting to ${this.code}…`);
-    this.openT = setTimeout(() => { if (this.conn === conn && !conn.open) this.scheduleRedial(0); }, 12000);
+    this.openT = setTimeout(async () => {
+      if (this.conn !== conn || conn.open) return;
+      const detail = await iceSummary(conn.peerConnection);
+      if (this.conn !== conn || conn.open) return;
+      setStatus(this.statusEl, `Couldn't reach camera ${this.code}, retrying… (${detail})`, 'warn');
+      this.scheduleRedial(0);
+    }, 12000);
     this.wire(conn, `Connected to ${this.code}`, () => {
       setStatus(this.statusEl, 'Lost the camera, reconnecting…', 'warn');
       this.scheduleRedial();
@@ -964,11 +994,13 @@ const Viewer = {
     drawQr($('#viewQrCanvas'), text);
     setQrMsg(msg, "Now hold this screen in front of the phone's camera.");
     setStatus(this.statusEl, 'Waiting for the phone to read the QR…');
-    setTimeout(() => {
+    setTimeout(async () => {
+      if (this.conn !== conn || conn.open) return;
+      const detail = await iceSummary(conn.pc);
       if (this.conn !== conn || conn.open) return;
       conn.close();
       $('#viewQrCanvas').hidden = true;
-      setQrMsg(msg, "Couldn't connect. Are both devices on the same hotspot? Tap Cancel, then Scan QR to try again.", 'bad');
+      setQrMsg(msg, `Couldn't connect. Are both devices on the same hotspot? Tap Cancel, then Scan QR to try again.\n\n${detail}`, 'bad');
     }, QR_CONNECT_MS + 15000);
   },
 
@@ -1033,6 +1065,130 @@ async function toggleFullscreen() {
   } catch { /* not supported */ }
 }
 
+// ---------------------------------------------------------------- connection check
+/*
+ * Run on each device and compare. Tells apart "WebRTC is blocked on this device"
+ * (loopback fails: VPN, ad blocker, browser setting), "no usable local address"
+ * (no host candidates) and "devices can't reach each other" (both pass here, but
+ * pairing still fails: Wi-Fi client isolation, different subnets).
+ */
+const Check = {
+  start() {
+    $('#checkRun').onclick = () => this.run();
+    $('#checkCopy').onclick = async () => {
+      try { await navigator.clipboard.writeText($('#checkOut').textContent); $('#checkCopy').textContent = 'Copied'; } catch { /* select manually */ }
+    };
+    this.run();
+  },
+
+  log(line) { $('#checkOut').textContent += line + '\n'; },
+
+  async run() {
+    if (this.running) return;
+    this.running = true;
+    $('#checkRun').disabled = true;
+    $('#checkOut').textContent = '';
+    const log = (l) => this.log(l);
+    log(`Serve Replay v${APP_VERSION} · ${new Date().toLocaleString()}`);
+    log(`Browser: ${navigator.userAgent}`);
+    log(`Online: ${navigator.onLine}${navigator.connection?.type ? ' · network ' + navigator.connection.type : ''}`);
+    log(`QR scanning: ${canScanQr() ? 'yes' : 'NO'} · record: ${recorderMimes()[0] || 'NO'} · play: ${playerMimes()[0] || 'NO'}`);
+
+    let stream = null;
+    try {
+      stream = await openCamera('environment', '720p30'); // camera permission unlocks real local addresses
+      log('Camera: allowed');
+    } catch (e) {
+      log(`Camera: ${e.name} (local addresses will be hidden as .local names)`);
+    }
+
+    log('');
+    log('1. Local addresses (no internet needed):');
+    const host = await this.gather([]);
+    log('   ' + (host.join('\n   ') || 'NONE: WebRTC found no network to use'));
+
+    log('2. WebRTC loopback on this device:');
+    log('   ' + await this.loopback());
+
+    log('3. Internet path (STUN):');
+    const stun = await this.gather([{ urls: 'stun:stun.l.google.com:19302' }]);
+    const srflx = stun.filter((c) => c.includes('srflx'));
+    log('   ' + (srflx.join('\n   ') || 'none (no internet, or UDP blocked)'));
+
+    log('4. Pairing server (PeerJS):');
+    log('   ' + await this.peerServer());
+
+    stream?.getTracks().forEach((t) => t.stop());
+    log('');
+    log('Done. Run this on both devices while they are on the same network, then compare the addresses in 1.');
+    $('#checkRun').disabled = false;
+    this.running = false;
+  },
+
+  /** Candidates this device offers, as "address port type protocol". */
+  async gather(iceServers) {
+    const pc = new RTCPeerConnection({ iceServers });
+    const out = new Set();
+    pc.createDataChannel('probe');
+    const done = new Promise((resolve) => {
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) { resolve(); return; }
+        const c = e.candidate;
+        out.add(`${c.address || '?'} ${c.port || ''} ${c.type || ''} ${c.protocol || ''}`.replace(/\s+/g, ' ').trim());
+      };
+      setTimeout(resolve, 6000);
+    });
+    try {
+      await pc.setLocalDescription(await pc.createOffer());
+      await done;
+    } catch (e) {
+      out.add('error: ' + e.message);
+    }
+    pc.close();
+    return [...out];
+  },
+
+  /** Two peer connections inside this page, no servers: does a data channel open at all? */
+  async loopback() {
+    const a = new RTCPeerConnection({ iceServers: [] });
+    const b = new RTCPeerConnection({ iceServers: [] });
+    a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate).catch(() => {});
+    b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate).catch(() => {});
+    const da = a.createDataChannel('t', { negotiated: true, id: 0 });
+    b.createDataChannel('t', { negotiated: true, id: 0 });
+    const t0 = performance.now();
+    const opened = new Promise((resolve) => {
+      da.onopen = () => resolve(true);
+      setTimeout(() => resolve(false), 8000);
+    });
+    let result;
+    try {
+      await a.setLocalDescription(await a.createOffer());
+      await b.setRemoteDescription(a.localDescription);
+      await b.setLocalDescription(await b.createAnswer());
+      await a.setRemoteDescription(b.localDescription);
+      result = (await opened)
+        ? `OK in ${Math.round(performance.now() - t0)} ms`
+        : `FAILED: WebRTC is blocked on this device (VPN, ad blocker or browser setting?) · ${await iceSummary(a)}`;
+    } catch (e) {
+      result = 'FAILED: ' + e.message;
+    }
+    a.close(); b.close();
+    return result;
+  },
+
+  peerServer() {
+    if (!window.Peer) return Promise.resolve("PeerJS didn't load (no internet, or unpkg.com blocked)");
+    return new Promise((resolve) => {
+      const p = new Peer({ debug: 0 });
+      const end = (text) => { clearTimeout(t); try { p.destroy(); } catch { /* ignore */ } resolve(text); };
+      const t = setTimeout(() => end('no answer in 8 s'), 8000);
+      p.on('open', () => end('reachable'));
+      p.on('error', (e) => end('error: ' + e.type));
+    });
+  },
+};
+
 // ---------------------------------------------------------------- routing
 function route() {
   const mode = location.hash.slice(1);
@@ -1043,8 +1199,12 @@ function route() {
   } else if (mode === 'viewer' || mode === 'solo') {
     $('#viewer').classList.add('active');
     Viewer.start(mode === 'solo');
+  } else if (mode === 'check') {
+    $('#check').classList.add('active');
+    Check.start();
   } else {
     $('#home').classList.add('active');
+    $('#version').textContent = 'v' + APP_VERSION;
   }
 }
 // Switching modes reloads the page so cameras, peers and buffers are released cleanly.

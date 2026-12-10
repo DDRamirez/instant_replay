@@ -132,6 +132,16 @@ button:disabled { opacity: .4; }
   background: #fff; border-radius: 8px;
 }
 .scan { width: min(90vw, 60vh); max-height: 60vh; object-fit: cover; border: 3px solid var(--ball); border-radius: 12px; background: #000; }
-.qrmsg { margin: 0; max-width: 560px; font-size: 1.05rem; }
+.qrmsg { margin: 0; max-width: 560px; font-size: 1.05rem; white-space: pre-line; overflow-wrap: anywhere; }
 .qrmsg.warn { color: var(--warn); }
 .qrmsg.bad { color: var(--bad); }
+
+/* ---------- Connection check ---------- */
+#check.active { display: flex; flex-direction: column; }
+.checkbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid #2b4634; }
+.checkbar b { margin-right: auto; color: var(--ball); }
+#checkOut {
+  flex: 1; margin: 0; padding: 12px; overflow: auto;
+  font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.hint a { color: var(--ball); }

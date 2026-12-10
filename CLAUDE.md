@@ -18,6 +18,7 @@ Project notes for Claude Code sessions working on this repo. User-facing docs ar
 - `ChunkSender`: splits each chunk into 64 KB pieces and queues them on the WebRTC data channel with backpressure. If the backlog exceeds `MAX_BACKLOG` (24 MB), the camera restarts the stream.
 - `DelayPlayer`: Media Source Extensions player. Modes are `idle`, `buffering`, `sync` and `review`. In `sync` it holds the lag by nudging `playbackRate` ±8%. It trims the buffer to about 60 s, and aggressively on `QuotaExceededError`.
 - QR pairing section: `packSdp` / `unpackSdp`, `DirectConn`, `drawQr`, `QrScanner`. `DirectConn` wraps a raw `RTCPeerConnection` and mimics the parts of PeerJS's `DataConnection` the app uses (`on('open'|'close'|'error')`, `close()`, `open`, `dataChannel`), so `Camera.attach` and `Viewer.wire` treat both link types the same.
+- `Check` (`#check`): connection check. It reports local candidates, a same-page WebRTC loopback, a STUN srflx candidate and PeerJS server reachability, as a copyable report. `iceSummary(pc)` gives the one-line ICE account shown in pairing failure messages.
 - `Camera` / `Viewer`: the mode controllers. `route()` picks one from `location.hash`, and **any hash change reloads the page** on purpose, so cameras, peers and buffers are released.
 - Persistent settings live in `localStorage` under the `sr.` prefix (`camCode`, `lastCode`, `delay`, `camQuality`, `camFacing`, `soloFacing`).
 
@@ -133,4 +134,5 @@ There are no automated tests. Before merging anything that touches `app.js`, `sw
 - Keep it dependency-free and build-free: vanilla JS, no bundler, no framework.
 - `app.js` is organized by `// ---- section` banners (config, helpers, recorder, sender, delay player, camera, viewer, routing). Add code in the matching section.
 - Tunables live at the top of `app.js` under `config`.
+- Bump `APP_VERSION` in `app.js` on every user-visible change. It shows on Home and in the check report, so we can tell which build a device is running.
 - User-visible status strings double as troubleshooting docs. If you change one, update the README's Troubleshooting section to match.

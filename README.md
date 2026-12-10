@@ -1,0 +1,59 @@
+# Serve Replay
+
+Delayed instant replay for tennis serve practice. The Pixel on the tripod films, and the tablet plays everything back about 10 seconds late. Hit a serve, walk back, and watch it.
+
+## Modes
+
+| Mode | Device | What it does |
+|---|---|---|
+| **Camera** (`#camera`) | Phone on tripod | Records and streams to the viewer. Shows a 5-letter pairing code. |
+| **Viewer** (`#viewer`) | Tablet | Enter the code. Builds the delay buffer and plays it back with replay controls. |
+| **Solo** (`#solo`) | One device | Front camera + delay on the same screen. Handy for testing at home. |
+
+## Deploy (GitHub Pages)
+
+1. Create a repo (e.g. `serve-replay`), add these files, and push.
+2. Repo **Settings → Pages → Deploy from a branch → `main` / root**.
+3. Open `https://<you>.github.io/serve-replay/` in Chrome on both devices.
+4. Optional: Chrome menu → **Add to Home screen** on each device. It opens fullscreen, and long-pressing the icon gives Camera / Viewer shortcuts.
+
+HTTPS is required for camera access, and GitHub Pages provides it.
+
+## At the court
+
+1. Pixel: turn on the **hotspot**. Tablet: join it.
+2. Pixel: open the app → **Camera**. Note the code (it stays the same between sessions).
+3. Tablet: open the app → **Viewer** → enter the code → **Connect**. After the first time, it reconnects to the last code automatically.
+4. Wait for "Building delay… 10 / 10s", then go serve.
+5. On the phone, tap **Dim screen** to save battery (it keeps recording). Tap the black screen to wake it.
+
+## Viewer controls
+
+- **Delay slider**: 3–20 s. Set it so the replay starts as you turn around at the baseline.
+- **Freeze**: pause on the current frame. Tapping the video also freezes it, and tapping again returns to the delay.
+- **Replay 5s**: jump back 5 s and play slowly.
+- **◀ Frame / Frame ▶**: step frame by frame (for checking toss and contact).
+- **Speed**: replay speed, cycling ½× → ¼× → 1×.
+- **Back to delay**: return to the normal delayed feed.
+- **⛶**: fullscreen and lock to landscape.
+- PC keyboard: Space = freeze/play, ← / → = frame, R = replay, Enter = back to delay.
+
+## How it works
+
+- **Pairing**: [PeerJS](https://peerjs.com/) uses its free public server only for the handshake (over the phone's cell data). After that, the video goes directly between the devices over the hotspot.
+- **Video**: the phone records 250 ms WebM chunks with `MediaRecorder` and sends them over a reliable WebRTC data channel. Because the replay is delayed anyway, this beats a live video call: no quality drops on a weak link, and the tablet doesn't re-encode anything.
+- **Delay**: the tablet appends chunks into a `<video>` through Media Source Extensions. It keeps the playhead `delay` seconds behind the newest data, nudging the playback speed ±8% to hold the lag steady. Video older than about a minute is trimmed so memory stays flat.
+
+## Troubleshooting
+
+- **"Camera … not found"**: the phone isn't on the Camera screen, or the code is mistyped.
+- **"Code still registered from last time"**: the old session takes a few seconds to expire after a reload, and it retries automatically. If it doesn't clear, tap **New code**.
+- **"Link too slow: restarted stream"**: drop to 720p · 30fps, or move the tablet closer to the phone.
+- **Phone gets hot**: camera, encoding and hotspot together are a heavy load. Shade the phone and use 720p30.
+
+## Ideas for later
+
+- Live / delayed side-by-side view
+- Save a clip of the current replay (feed into the match tagger)
+- Draw on a frozen frame (contact height, toss line)
+- Auto-replay a serve after a sound or motion cue

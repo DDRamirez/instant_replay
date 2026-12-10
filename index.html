@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0d1b12">
+  <title>Serve Replay</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+  <!-- ============ HOME ============ -->
+  <section id="home" class="screen">
+    <h1>Serve Replay</h1>
+    <p class="sub">Delayed instant replay for practice</p>
+    <div class="choices">
+      <a class="choice" href="#camera"><span class="big">📷</span><b>Camera</b><small>Phone on the tripod</small></a>
+      <a class="choice" href="#viewer"><span class="big">📺</span><b>Viewer</b><small>Tablet you watch</small></a>
+      <a class="choice" href="#solo"><span class="big">🔁</span><b>Solo</b><small>One device: camera + delay</small></a>
+    </div>
+    <p class="hint">At the court: turn on the phone's hotspot, join it from the tablet, open Camera on the phone and Viewer on the tablet.</p>
+  </section>
+
+  <!-- ============ CAMERA ============ -->
+  <section id="camera" class="screen media">
+    <video id="camPreview" autoplay muted playsinline></video>
+    <div class="overlay top">
+      <a href="#" class="back" aria-label="Home">‹</a>
+      <div class="codebox">CODE <b id="camCode">-----</b></div>
+      <div id="camStatus" class="status">Starting camera…</div>
+    </div>
+    <div class="overlay bottom bar">
+      <select id="camQuality" aria-label="Quality">
+        <option value="720p30">720p · 30fps</option>
+        <option value="720p60">720p · 60fps</option>
+        <option value="1080p30">1080p · 30fps</option>
+      </select>
+      <button id="camFlip">Flip camera</button>
+      <button id="camNewCode">New code</button>
+      <button id="camDim" class="accent">Dim screen</button>
+      <span id="camInfo" class="info"></span>
+    </div>
+    <div id="dimmer" hidden><span>Still recording · tap to wake</span></div>
+  </section>
+
+  <!-- ============ VIEWER / SOLO ============ -->
+  <section id="viewer" class="screen media">
+    <video id="replay" muted playsinline></video>
+    <video id="pip" autoplay muted playsinline hidden></video>
+    <div id="viewMsg" class="center-msg" hidden></div>
+
+    <div class="overlay top">
+      <a href="#" class="back" aria-label="Home">‹</a>
+      <form id="connectForm" class="connect">
+        <input id="codeInput" placeholder="CODE" maxlength="5" autocapitalize="characters" autocomplete="off" spellcheck="false">
+        <button type="submit" class="accent">Connect</button>
+      </form>
+      <div id="viewStatus" class="status"></div>
+      <div id="lagBadge" class="badge" hidden></div>
+    </div>
+
+    <div class="overlay bottom controls">
+      <div class="delayrow">
+        <label for="delay">Delay</label>
+        <input id="delay" type="range" min="3" max="20" step="1">
+        <span id="delayVal">10s</span>
+      </div>
+      <div class="btnrow">
+        <button id="bFreeze" class="big-btn">❚❚ Freeze</button>
+        <button id="bReplay" class="big-btn">↺ Replay 5s</button>
+        <button id="bBack" class="big-btn">◀ Frame</button>
+        <button id="bFwd" class="big-btn">Frame ▶</button>
+        <button id="bSpeed" class="big-btn">Speed ½×</button>
+        <button id="bSync" class="big-btn accent">⟳ Back to delay</button>
+        <button id="bFull" class="big-btn" aria-label="Fullscreen">⛶</button>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>

@@ -10,6 +10,8 @@ Delayed instant replay for tennis serve practice. The Pixel on the tripod films,
 | **Viewer** (`#viewer`) | Tablet | Enter the code. Builds the delay buffer and plays it back with replay controls. |
 | **Solo** (`#solo`) | One device | Front camera + delay on the same screen. Handy for testing at home. |
 
+There are two ways to pair Camera and Viewer: the **5-letter code** (needs internet on both devices for the handshake) or **QR pair** (no internet or pairing server at all).
+
 ## Deploy (GitHub Pages)
 
 1. Create a repo (e.g. `serve-replay`), add these files, and push.
@@ -24,8 +26,18 @@ HTTPS is required for camera access, and GitHub Pages provides it.
 1. Pixel: turn on the **hotspot**. Tablet: join it.
 2. Pixel: open the app → **Camera**. Note the code (it stays the same between sessions).
 3. Tablet: open the app → **Viewer** → enter the code → **Connect**. After the first time, it reconnects to the last code automatically.
-4. Wait for "Building delay… 10 / 10s", then go serve.
-5. On the phone, tap **Dim screen** to save battery (it keeps recording). Tap the black screen to wake it.
+4. If the code won't connect, use **QR pairing** instead (below).
+5. Wait for "Building delay… 10 / 10s", then go serve.
+6. On the phone, tap **Dim screen** to save battery (it keeps recording). Tap the black screen to wake it.
+
+### QR pairing (no internet needed)
+
+1. Both devices on the same Wi-Fi (the phone's hotspot is fine, signal or not).
+2. Phone: **Camera** → **QR pair**. A QR code appears.
+3. Tablet: **Viewer** → **Scan QR**, and aim the tablet's camera at the phone's screen.
+4. The tablet then shows its own QR code. Hold the tablet's screen in front of the phone's (tripod) camera, about 30–50 cm away, until it connects.
+
+QR pairing works once per session: if either app is closed or reloaded, pair again. It needs Chrome on Android, which can read QR codes.
 
 ## Viewer controls
 
@@ -41,12 +53,16 @@ HTTPS is required for camera access, and GitHub Pages provides it.
 ## How it works
 
 - **Pairing**: [PeerJS](https://peerjs.com/) uses its free public server only for the handshake (over the phone's cell data). After that, the video goes directly between the devices over the hotspot.
+- **QR pairing**: the two QR codes carry the WebRTC offer and answer (squeezed to about 100–150 characters), so no server is involved. QR codes are drawn with a bundled copy of [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and read with Chrome's built-in `BarcodeDetector`.
 - **Video**: the phone records 250 ms WebM chunks with `MediaRecorder` and sends them over a reliable WebRTC data channel. Because the replay is delayed anyway, this beats a live video call: no quality drops on a weak link, and the tablet doesn't re-encode anything.
 - **Delay**: the tablet appends chunks into a `<video>` through Media Source Extensions. It keeps the playhead `delay` seconds behind the newest data, nudging the playback speed ±8% to hold the lag steady. Video older than about a minute is trimmed so memory stays flat.
 
 ## Troubleshooting
 
 - **"Camera … not found"**: the phone isn't on the Camera screen, or the code is mistyped.
+- **Code pairing never connects**: use **QR pair** instead.
+- **QR pair: "Couldn't connect"**: make sure the tablet is joined to the phone's hotspot (or both are on the same Wi-Fi), then pair again.
+- **"This browser can't read QR codes"**: QR pairing needs Chrome on Android.
 - **"Code still registered from last time"**: the old session takes a few seconds to expire after a reload, and it retries automatically. If it doesn't clear, tap **New code**.
 - **"Link too slow: restarted stream"**: drop to 720p · 30fps, or move the tablet closer to the phone.
 - **Phone gets hot**: camera, encoding and hotspot together are a heavy load. Shade the phone and use 720p30.

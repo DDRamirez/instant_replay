@@ -6,6 +6,7 @@ const SHELL = [
   './index.html',
   './style.css',
   './app.js',
+  './vendor/qrcode.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

@@ -119,3 +119,19 @@ button:disabled { opacity: .4; }
 @media (max-height: 500px) {
   .big-btn { min-height: 48px; font-size: .95rem; }
 }
+
+/* ---------- QR pairing ---------- */
+.qrpanel {
+  position: absolute; inset: 0; z-index: 8;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  padding: 16px; background: rgba(5, 12, 8, .82); text-align: center;
+}
+.qrpanel[hidden] { display: none; }
+.qr {
+  width: min(78vw, 68vh); height: auto; image-rendering: pixelated;
+  background: #fff; border-radius: 8px;
+}
+.scan { width: min(90vw, 60vh); max-height: 60vh; object-fit: cover; border: 3px solid var(--ball); border-radius: 12px; background: #000; }
+.qrmsg { margin: 0; max-width: 560px; font-size: 1.05rem; }
+.qrmsg.warn { color: var(--warn); }
+.qrmsg.bad { color: var(--bad); }

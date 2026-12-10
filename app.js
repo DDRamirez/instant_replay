@@ -155,6 +155,157 @@ class ChunkSender {
   }
 }
 
+// ---------------------------------------------------------------- QR pairing (no server)
+/*
+ * Serverless pairing for when the PeerJS server can't be reached or can't connect
+ * the devices. The camera shows its WebRTC offer as a QR code; the tablet scans it
+ * and shows its answer as a QR code; the camera reads that through its own lens.
+ * Nothing goes over the internet, so it works on a hotspot with no signal. No STUN
+ * server is used: both devices are on the same Wi-Fi, so local addresses suffice.
+ *
+ * A full SDP is too long for a QR code that scans easily off a screen, so only the
+ * fields that differ per session are packed, and the SDP is rebuilt on the other side:
+ *   SR1|<o|a>|<session id>|<ice-ufrag>|<ice-pwd>|<sha-256 fingerprint, base64>|<ip,port;ip,port…>
+ */
+const QR_TAG = 'SR1';
+const GATHER_MS = 3000;       // stop waiting for local addresses after this
+const QR_CONNECT_MS = 15000;  // give up on a scanned pairing after this
+
+function packSdp(kind, sid, sdp) {
+  const get = (re) => (sdp.match(re) || [])[1];
+  const ufrag = get(/a=ice-ufrag:(\S+)/);
+  const pwd = get(/a=ice-pwd:(\S+)/);
+  const fp = get(/a=fingerprint:sha-256 (\S+)/i);
+  if (!ufrag || !pwd || !fp) throw new Error('unexpected connection description');
+  const fpB64 = btoa(String.fromCharCode(...fp.split(':').map((h) => parseInt(h, 16))));
+  const cands = new Set();
+  for (const m of sdp.matchAll(/a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host/gi)) cands.add(m[1] + ',' + m[2]);
+  if (!cands.size) throw new Error('no network: join the hotspot first');
+  return [QR_TAG, kind, sid, ufrag, pwd, fpB64, [...cands].slice(0, 8).join(';')].join('|');
+}
+
+function unpackSdp(text) {
+  const p = String(text).split('|');
+  if (p.length !== 7 || p[0] !== QR_TAG || !['o', 'a'].includes(p[1])) return null;
+  const [, kind, sid, ufrag, pwd, fpB64, cands] = p;
+  let fp;
+  try { fp = Array.from(atob(fpB64), (c) => c.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase()).join(':'); } catch { return null; }
+  const lines = [
+    'v=0', `o=- ${Date.now()} 2 IN IP4 127.0.0.1`, 's=-', 't=0 0',
+    'a=group:BUNDLE 0', 'a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0',
+    `a=ice-ufrag:${ufrag}`, `a=ice-pwd:${pwd}`, `a=fingerprint:sha-256 ${fp}`,
+    `a=setup:${kind === 'o' ? 'actpass' : 'active'}`,
+    'a=mid:0', 'a=sctp-port:5000', 'a=max-message-size:262144',
+  ];
+  cands.split(';').filter(Boolean).forEach((c, i) => {
+    const [ip, port] = c.split(',');
+    lines.push(`a=candidate:${i + 1} 1 udp ${2122260223 - i} ${ip} ${port} typ host generation 0`);
+  });
+  return { kind, sid, desc: { type: kind === 'o' ? 'offer' : 'answer', sdp: lines.join('\r\n') + '\r\n' } };
+}
+
+/** A direct WebRTC link with the bits of PeerJS's DataConnection that this app uses. */
+class DirectConn {
+  constructor() {
+    this.handlers = {};
+    this.open = false;
+    this.closed = false;
+    this.pc = new RTCPeerConnection({ iceServers: [] });
+    // Negotiated channel: both sides create it with the same id, no extra handshake.
+    this.dataChannel = this.pc.createDataChannel('video', { negotiated: true, id: 0, ordered: true });
+    this.dataChannel.binaryType = 'arraybuffer';
+    this.dataChannel.onopen = () => { this.open = true; this.emit('open'); };
+    this.dataChannel.onclose = () => this.finish();
+    this.pc.onconnectionstatechange = () => {
+      if (['failed', 'closed'].includes(this.pc.connectionState)) this.finish();
+    };
+  }
+  on(ev, fn) { (this.handlers[ev] ||= []).push(fn); }
+  emit(ev) { (this.handlers[ev] || []).forEach((fn) => fn()); }
+  finish() {
+    if (this.closed) return;
+    this.closed = true;
+    this.open = false;
+    this.emit('close');
+  }
+  close() {
+    try { this.dataChannel.close(); this.pc.close(); } catch { /* ignore */ }
+    this.finish();
+  }
+  gathered() {
+    const pc = this.pc;
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+      pc.addEventListener('icegatheringstatechange', done);
+      setTimeout(resolve, GATHER_MS);
+    });
+  }
+  async makeOffer(sid) {
+    await this.pc.setLocalDescription(await this.pc.createOffer());
+    await this.gathered();
+    return packSdp('o', sid, this.pc.localDescription.sdp);
+  }
+  async acceptOffer(offer) {
+    await this.pc.setRemoteDescription(offer.desc);
+    await this.pc.setLocalDescription(await this.pc.createAnswer());
+    await this.gathered();
+    return packSdp('a', offer.sid, this.pc.localDescription.sdp);
+  }
+  acceptAnswer(answer) { return this.pc.setRemoteDescription(answer.desc); }
+}
+
+function drawQr(canvas, text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  const quiet = 4;
+  const px = 8;
+  const size = (n + quiet * 2) * px;
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, size, size);
+  g.fillStyle = '#000';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect((c + quiet) * px, (r + quiet) * px, px, px);
+  }
+  canvas.hidden = false;
+}
+
+function canScanQr() { return 'BarcodeDetector' in window; }
+
+/** Polls a <video> for QR codes. onText(text) returns true to stop. */
+class QrScanner {
+  constructor(video, onText) {
+    this.video = video;
+    this.onText = onText;
+    this.stopped = false;
+    this.detector = new BarcodeDetector({ formats: ['qr_code'] });
+    this.loop();
+  }
+  async loop() {
+    while (!this.stopped) {
+      try {
+        if (this.video.readyState >= 2) {
+          for (const code of await this.detector.detect(this.video)) {
+            if (!this.stopped && this.onText(code.rawValue)) { this.stop(); return; }
+          }
+        }
+      } catch { /* frame not ready */ }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  stop() { this.stopped = true; }
+}
+
+function setQrMsg(el, text, level = '') {
+  el.textContent = text;
+  el.className = 'qrmsg' + (level ? ' ' + level : '');
+}
+
 // ---------------------------------------------------------------- delay player
 /**
  * Plays appended WebM chunks `delay` seconds behind the newest data.
@@ -388,6 +539,8 @@ const Camera = {
       this.idRetries = 0;
       this.startPeer();
     };
+    $('#camQr').onclick = () => this.startQr();
+    $('#camQrCancel').onclick = () => this.cancelQr();
     $('#camDim').onclick = () => { $('#dimmer').hidden = false; };
     $('#dimmer').onclick = () => { $('#dimmer').hidden = true; };
 
@@ -398,10 +551,66 @@ const Camera = {
       setStatus(this.statusEl, 'Camera blocked: ' + e.message, 'bad');
       return;
     }
-    if (!window.Peer) { setStatus(this.statusEl, "Couldn't load PeerJS (no internet?)", 'bad'); return; }
+    setInterval(() => this.updateInfo(), 2000);
+    if (!window.Peer) { setStatus(this.statusEl, 'No pairing server (no internet?): use QR pair', 'warn'); return; }
     this.idRetries = 0;
     this.startPeer();
-    setInterval(() => this.updateInfo(), 2000);
+  },
+
+  // ----- QR pairing: show our offer, then read the tablet's answer through the lens
+  async startQr() {
+    this.cancelQr();
+    const msg = $('#camQrMsg');
+    $('#camQrPanel').hidden = false;
+    $('#camQrCanvas').hidden = true;
+    if (!canScanQr()) { setQrMsg(msg, "This browser can't read QR codes. Use Chrome on Android.", 'bad'); return; }
+    if (!this.stream) { setQrMsg(msg, 'Camera is not running.', 'bad'); return; }
+    setQrMsg(msg, 'Preparing…');
+    const conn = new DirectConn();
+    const sid = newCode();
+    this.qrConn = conn;
+    this.qrSid = sid;
+    let text;
+    try {
+      text = await conn.makeOffer(sid);
+    } catch (e) {
+      if (this.qrConn === conn) setQrMsg(msg, "Couldn't start pairing: " + e.message, 'bad');
+      return;
+    }
+    if (this.qrConn !== conn) return;
+    drawQr($('#camQrCanvas'), text);
+    setQrMsg(msg, "1. Tablet: Viewer → Scan QR, aim at this screen. 2. Then hold the tablet's screen in front of this phone's camera.");
+    this.scanner = new QrScanner($('#camPreview'), (t) => this.onQrScan(t));
+  },
+
+  onQrScan(text) {
+    const m = unpackSdp(text);
+    if (!m || m.kind !== 'a' || m.sid !== this.qrSid || !this.qrConn) return false;
+    const conn = this.qrConn;
+    this.qrConn = null;
+    const msg = $('#camQrMsg');
+    $('#camQrCanvas').hidden = true;
+    setQrMsg(msg, 'Connecting…');
+    this.attach(conn);
+    conn.on('open', () => { $('#camQrPanel').hidden = true; });
+    const fail = (why) => {
+      if (conn.open || conn.failed) return;
+      conn.failed = true;
+      const current = this.conn === conn;
+      conn.close();
+      if (!current) return; // replaced by another pairing meanwhile
+      $('#camQrPanel').hidden = false;
+      setQrMsg(msg, `Couldn't connect (${why}). Are both devices on the same hotspot? Tap Cancel, then QR pair to try again.`, 'bad');
+    };
+    conn.acceptAnswer(m).catch((e) => fail(e.message));
+    setTimeout(() => fail('timed out'), QR_CONNECT_MS);
+    return true;
+  },
+
+  cancelQr() {
+    this.scanner?.stop(); this.scanner = null;
+    if (this.qrConn) { this.qrConn.close(); this.qrConn = null; }
+    $('#camQrPanel').hidden = true;
   },
 
   async openStream() {
@@ -461,7 +670,9 @@ const Camera = {
       if (this.conn !== conn) return;
       this.conn = null;
       this.stopRecording();
-      setStatus(this.statusEl, 'Viewer left, waiting for it to reconnect…', 'warn');
+      setStatus(this.statusEl, conn instanceof DirectConn
+        ? 'Viewer left: tap QR pair to pair again'
+        : 'Viewer left, waiting for it to reconnect…', 'warn');
     };
     conn.on('close', gone);
     conn.on('error', gone);
@@ -576,6 +787,11 @@ const Viewer = {
     // Remote viewer
     const input = $('#codeInput');
     input.value = store.get('lastCode', '');
+    $('#scanBtn').onclick = () => this.startScan();
+    $('#viewQrCancel').onclick = () => {
+      if (this.conn instanceof DirectConn && !this.conn.open) this.dropPeer();
+      this.cancelScan();
+    };
     $('#connectForm').onsubmit = (e) => {
       e.preventDefault();
       const code = input.value.trim().toUpperCase();
@@ -583,7 +799,7 @@ const Viewer = {
       input.blur();
       this.connect(code);
     };
-    if (!window.Peer) { setStatus(this.statusEl, "Couldn't load PeerJS (no internet?)", 'bad'); return; }
+    if (!window.Peer) { setStatus(this.statusEl, 'No pairing server (no internet?): tap Scan QR', 'warn'); return; }
     if (input.value) this.connect(input.value);
     else setStatus(this.statusEl, 'Enter the code shown on the phone');
   },
@@ -621,6 +837,8 @@ const Viewer = {
 
   // ----- remote: pair with the camera through PeerJS
   connect(code) {
+    this.cancelScan();
+    this.direct = false;
     this.code = code;
     store.set('lastCode', code);
     if (!this.peer || this.peer.destroyed) {
@@ -650,30 +868,127 @@ const Viewer = {
     if (this.conn) { const old = this.conn; this.conn = null; try { old.close(); } catch { /* ignore */ } }
     this.connected = false;
     const conn = this.peer.connect(ID_PREFIX + this.code, { serialization: 'raw', reliable: true });
-    this.conn = conn;
     setStatus(this.statusEl, `Connecting to ${this.code}…`);
     this.openT = setTimeout(() => { if (this.conn === conn && !conn.open) this.scheduleRedial(0); }, 12000);
+    this.wire(conn, `Connected to ${this.code}`, () => {
+      setStatus(this.statusEl, 'Lost the camera, reconnecting…', 'warn');
+      this.scheduleRedial();
+    });
+  },
 
+  /** Make conn the current link (PeerJS or direct) and hook up its events. */
+  wire(conn, connectedText, onLost) {
+    this.conn = conn;
+    this.linkLabel = connectedText;
     conn.on('open', () => {
+      if (this.conn !== conn) return;
       clearTimeout(this.openT);
       this.connected = true;
       const dc = dataChannel(conn);
       dc.binaryType = 'arraybuffer';
       dc.addEventListener('message', (e) => { if (this.conn === conn) this.onMessage(e.data); });
       dc.send(JSON.stringify({ type: 'hello', mimes: playerMimes() }));
-      setStatus(this.statusEl, `Connected to ${this.code}`);
+      setStatus(this.statusEl, connectedText);
     });
     const lost = () => {
       if (this.conn !== conn) return;
       this.connected = false;
-      setStatus(this.statusEl, 'Lost the camera, reconnecting…', 'warn');
-      this.scheduleRedial();
+      onLost();
     };
     conn.on('close', lost);
     conn.on('error', lost);
   },
 
+  // ----- QR pairing: scan the phone's offer, then show our answer for the phone to read
+  dropPeer() {
+    clearTimeout(this.redialT);
+    clearTimeout(this.openT);
+    if (this.conn) { const old = this.conn; this.conn = null; try { old.close(); } catch { /* ignore */ } }
+    this.connected = false;
+    if (this.peer) { try { this.peer.destroy(); } catch { /* ignore */ } this.peer = null; }
+  },
+
+  async startScan() {
+    this.cancelScan();
+    this.direct = true;
+    this.dropPeer();
+    this.player.teardown();
+    const msg = $('#viewQrMsg');
+    const video = $('#scanVideo');
+    $('#viewQrPanel').hidden = false;
+    $('#viewQrCanvas').hidden = true;
+    if (!canScanQr()) { setQrMsg(msg, "This browser can't read QR codes. Use Chrome on Android.", 'bad'); return; }
+    setQrMsg(msg, 'Opening camera…');
+    const token = (this.scanToken = {});
+    try {
+      // Holding camera access also lets Chrome share real local addresses instead of hiding them.
+      this.scanStream = await openCamera('environment', '720p30');
+    } catch (e) {
+      if (this.scanToken === token) setQrMsg(msg, 'Camera blocked: ' + e.message, 'bad');
+      return;
+    }
+    if (this.scanToken !== token) { this.stopScanCamera(); return; }
+    video.srcObject = this.scanStream;
+    video.hidden = false;
+    video.play().catch(() => {});
+    setQrMsg(msg, "Aim at the QR code on the phone (Camera → QR pair).");
+    this.scanner = new QrScanner(video, (t) => this.onQrScan(t));
+  },
+
+  onQrScan(text) {
+    const m = unpackSdp(text);
+    if (!m || m.kind !== 'o') return false;
+    this.answerOffer(m);
+    return true;
+  },
+
+  async answerOffer(offer) {
+    const msg = $('#viewQrMsg');
+    const token = this.scanToken;
+    setQrMsg(msg, 'Got it, preparing reply…');
+    const conn = new DirectConn();
+    this.wire(conn, 'Connected (QR)', () => {
+      setStatus(this.statusEl, 'Lost the camera: tap Scan QR to pair again', 'warn');
+    });
+    conn.on('open', () => { if (this.conn === conn) this.cancelScan(); });
+    let text;
+    try {
+      text = await conn.acceptOffer(offer);
+    } catch (e) {
+      if (this.conn === conn) setQrMsg(msg, "Couldn't read that code: " + e.message, 'bad');
+      return;
+    }
+    this.stopScanCamera();
+    if (this.conn !== conn || this.scanToken !== token || conn.open) return;
+    $('#scanVideo').hidden = true;
+    drawQr($('#viewQrCanvas'), text);
+    setQrMsg(msg, "Now hold this screen in front of the phone's camera.");
+    setStatus(this.statusEl, 'Waiting for the phone to read the QR…');
+    setTimeout(() => {
+      if (this.conn !== conn || conn.open) return;
+      conn.close();
+      $('#viewQrCanvas').hidden = true;
+      setQrMsg(msg, "Couldn't connect. Are both devices on the same hotspot? Tap Cancel, then Scan QR to try again.", 'bad');
+    }, QR_CONNECT_MS + 15000);
+  },
+
+  stopScanCamera() {
+    this.scanner?.stop(); this.scanner = null;
+    this.scanStream?.getTracks().forEach((t) => t.stop());
+    this.scanStream = null;
+    $('#scanVideo').srcObject = null;
+  },
+
+  cancelScan() {
+    this.scanToken = null;
+    this.stopScanCamera();
+    $('#viewQrPanel').hidden = true;
+    $('#scanVideo').hidden = true;
+    $('#viewQrCanvas').hidden = true;
+  },
+
   scheduleRedial(ms = 3000) {
+    if (this.direct) return;
     clearTimeout(this.redialT);
     this.redialT = setTimeout(() => {
       const p = this.peer;
@@ -689,7 +1004,7 @@ const Viewer = {
       if (m.type === 'start') {
         this.acc = null;
         this.player.reset(m.mime);
-        setStatus(this.statusEl, `Connected to ${this.code} ● ${m.mime.split('=')[1] || 'webm'}`);
+        setStatus(this.statusEl, `${this.linkLabel} ● ${m.mime.split('=')[1] || 'webm'}`);
       } else if (m.type === 'chunk') {
         this.acc = new Uint8Array(m.bytes);
         this.got = 0;

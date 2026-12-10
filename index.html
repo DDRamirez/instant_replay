@@ -9,6 +9,7 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="style.css">
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="vendor/qrcode.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -22,7 +23,7 @@
       <a class="choice" href="#viewer"><span class="big">📺</span><b>Viewer</b><small>Tablet you watch</small></a>
       <a class="choice" href="#solo"><span class="big">🔁</span><b>Solo</b><small>One device: camera + delay</small></a>
     </div>
-    <p class="hint">At the court: turn on the phone's hotspot, join it from the tablet, open Camera on the phone and Viewer on the tablet.</p>
+    <p class="hint">At the court: turn on the phone's hotspot, join it from the tablet, open Camera on the phone and Viewer on the tablet. If the code won't connect, use <b>QR pair</b>: it needs no internet.</p>
   </section>
 
   <!-- ============ CAMERA ============ -->
@@ -41,8 +42,14 @@
       </select>
       <button id="camFlip">Flip camera</button>
       <button id="camNewCode">New code</button>
+      <button id="camQr">QR pair</button>
       <button id="camDim" class="accent">Dim screen</button>
       <span id="camInfo" class="info"></span>
+    </div>
+    <div id="camQrPanel" class="qrpanel" hidden>
+      <canvas id="camQrCanvas" class="qr" hidden></canvas>
+      <p id="camQrMsg" class="qrmsg"></p>
+      <button id="camQrCancel">Cancel</button>
     </div>
     <div id="dimmer" hidden><span>Still recording · tap to wake</span></div>
   </section>
@@ -58,9 +65,17 @@
       <form id="connectForm" class="connect">
         <input id="codeInput" placeholder="CODE" maxlength="5" autocapitalize="characters" autocomplete="off" spellcheck="false">
         <button type="submit" class="accent">Connect</button>
+        <button type="button" id="scanBtn">Scan QR</button>
       </form>
       <div id="viewStatus" class="status"></div>
       <div id="lagBadge" class="badge" hidden></div>
+    </div>
+
+    <div id="viewQrPanel" class="qrpanel" hidden>
+      <video id="scanVideo" class="scan" muted playsinline hidden></video>
+      <canvas id="viewQrCanvas" class="qr" hidden></canvas>
+      <p id="viewQrMsg" class="qrmsg"></p>
+      <button id="viewQrCancel">Cancel</button>
     </div>
 
     <div class="overlay bottom controls">
